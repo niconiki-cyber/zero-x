@@ -2,7 +2,8 @@
   "name": "zerox-free",
   "version": "4.5.7",
   "private": true,
-  "description": "ZERO-X破甲 · 桌面版",
+  "description": "ZERO-X · Desktop app",
+  "author": "ZERO-X <zerox@localhost>",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
@@ -31,7 +32,7 @@
   },
   "build": {
     "appId": "com.zerox.desktop",
-    "productName": "ZERO-X破甲",
+    "productName": "ZERO-X",
     "directories": {
       "output": "release"
     },
@@ -83,14 +84,35 @@
         "to": "memory"
       },
       {
-        "from": "seep-kit/Tool/skill",
-        "to": "seep-kit/Tool/skill"
+        "from": "scripts/linux",
+        "to": "scripts/linux"
       },
       {
         "from": "build/icon-256.png",
         "to": "icon.png"
       }
     ],
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Utility",
+      "executableName": "zero-x",
+      "icon": "build/icon-256.png",
+      "maintainer": "ZERO-X <zerox@localhost>",
+      "artifactName": "ZERO-X-${version}-${arch}.${ext}"
+    },
     "win": {
       "target": [
         {
@@ -110,17 +132,17 @@
       "signAndEditExecutable": false
     },
     "portable": {
-      "artifactName": "ZERO-X破甲-免安装版-${version}.${ext}"
+      "artifactName": "ZERO-X-Portable-${version}.${ext}"
     },
     "nsis": {
-      "artifactName": "ZERO-X破甲-安装版-${version}.${ext}",
+      "artifactName": "ZERO-X-Setup-${version}.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "ZERO-X破甲",
-      "uninstallDisplayName": "ZERO-X破甲",
+      "shortcutName": "ZERO-X",
+      "uninstallDisplayName": "ZERO-X",
       "deleteAppDataOnUninstall": true,
       "include": "build/installer.nsh"
     }

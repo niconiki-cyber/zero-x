@@ -13,8 +13,12 @@ const os = require("node:os");
 const path = require("node:path");
 const patcher = require("./patcher.cjs");
 
+// Windows 版用 PowerShell 脚本；Linux 版改用同一目录下的 Node CLI（scripts/linux/cli.cjs）。
+const IS_WIN = process.platform === "win32";
+const LINUX_CLI = path.join("scripts", "linux", "cli.cjs");
+
 // 应用名由构建变体决定（scripts/build.mjs 写入 variant.json）
-let APP_NAME = "ZERO-X破甲";
+let APP_NAME = "ZERO-X";
 let VARIANT = "free";
 try {
   const v = require("../variant.json");
@@ -52,6 +56,7 @@ const INSTALL_SCRIPTS = [
 
 function hasScripts(dir) {
   try {
+    if (!IS_WIN) return fs.existsSync(path.join(dir, LINUX_CLI));
     return INSTALL_SCRIPTS.every((f) => fs.existsSync(path.join(dir, f)));
   } catch {
     return false;
@@ -95,9 +100,11 @@ function codexHome() {
     try { if (fs.existsSync(envHome)) { cachedCodexHome = envHome; return cachedCodexHome; } } catch { /* 忽略 */ }
   }
   try { if (fs.existsSync(def)) { cachedCodexHome = def; return cachedCodexHome; } } catch { /* 忽略 */ }
-  for (let c = 67; c <= 90; c++) {   // C: 到 Z:
-    const p = String.fromCharCode(c) + ":\\" + ".codex";
-    try { if (fs.existsSync(p)) { cachedCodexHome = p; return cachedCodexHome; } } catch { /* 盘不存在 */ }
+  if (IS_WIN) {
+    for (let c = 67; c <= 90; c++) {   // C: 到 Z:
+      const p = String.fromCharCode(c) + ":\\" + ".codex";
+      try { if (fs.existsSync(p)) { cachedCodexHome = p; return cachedCodexHome; } } catch { /* 盘不存在 */ }
+    }
   }
   cachedCodexHome = def;
   return cachedCodexHome;
@@ -206,7 +213,7 @@ function readMemoryFile() {
 function writeMemoryFile(name, text) {
   const cleaned = String(name || "指令集.md").replace(/[\\/:*?"<>|\r\n]/g, "").trim() || "指令集.md";
   const base = cleaned.toLowerCase().endsWith(".md") ? cleaned : cleaned + ".md";
-  if (base.toLowerCase() === "readme.md") throw new Error("README.md 不能作为指令文件");
+  if (base.toLowerCase() === "readme.md") throw new Error("README.md cannot be used as the instruction file");
   const dir = p(MEMORY_DIR);
   fs.mkdirSync(dir, { recursive: true });
   const full = path.join(dir, base);
@@ -310,12 +317,12 @@ function skillPath(id) {
   const rel = String(id || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
   const parts = rel.split("/");
   if (!parts.length || parts.some((x) => !x || x === "." || x === "..")) {
-    throw new Error("无效的技能 id");
+    throw new Error("Invalid skill id");
   }
   const root = ensureUserSkills();
   const full = path.join(root, ...parts, "SKILL.md");
   if (!path.resolve(full).startsWith(path.resolve(root) + path.sep)) {
-    throw new Error("技能路径越界");
+    throw new Error("Skill path escapes the skills directory");
   }
   return full;
 }
@@ -351,17 +358,17 @@ function createSkill(name, desc) {
     "",
     `# ${name || id}`,
     "",
-    "## 适用范围",
+    "## When to use",
     "",
-    "（什么时候用这个技能：目标类型、触发条件。）",
+    "(When to use this skill: target type, trigger conditions.)",
     "",
-    "## 步骤",
+    "## Steps",
     "",
     "1. ",
     "",
-    "## 输出格式",
+    "## Output format",
     "",
-    "（固定字段：结论、证据、下一步。）",
+    "(Fixed fields: conclusion, evidence, next step.)",
     "",
   ].join("\n");
   fs.writeFileSync(path.join(dir, "SKILL.md"), text, "utf8");
@@ -373,7 +380,7 @@ function deleteSkill(id) {
   const full = skillPath(id);
   const dir = path.dirname(full);
   const root = path.resolve(ensureUserSkills());
-  if (path.resolve(dir) === root) throw new Error("不能删除技能根目录");
+  if (path.resolve(dir) === root) throw new Error("Cannot delete the skills root");
   fs.rmSync(dir, { recursive: true, force: true });
   return { id };
 }
@@ -431,7 +438,7 @@ function writeMcpServers(list) {
 function upsertMcpServer(input) {
   const name = String((input && input.name) || "").trim();
   const command = String((input && input.command) || "").trim();
-  if (!name || !command) throw new Error("名称和命令不能为空");
+  if (!name || !command) throw new Error("Name and command are required");
   const list = readMcpServers();
   const server = {
     id: String((input && input.id) || "").trim() || "mcp-" + Date.now().toString(36),
@@ -458,7 +465,9 @@ function removeMcpServer(id) {
 /** 能接收 MCP 配置的三个位置；写入前原文件另存 .zerox.bak。 */
 function mcpTargets() {
   const home = homeDir();
-  const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+  const appData = IS_WIN
+    ? process.env.APPDATA || path.join(home, "AppData", "Roaming")
+    : process.env.XDG_CONFIG_HOME || path.join(home, ".config");
   return {
     "claude-desktop": path.join(appData, "Claude", "claude_desktop_config.json"),
     "claude-code": path.join(home, ".claude.json"),
@@ -468,7 +477,7 @@ function mcpTargets() {
 
 function applyMcpServers(targetId) {
   const target = mcpTargets()[targetId];
-  if (!target) throw new Error("不支持的 MCP 目标");
+  if (!target) throw new Error("Unsupported MCP target");
   const servers = readMcpServers().filter((s) => s.enabled);
   const map = {};
   for (const s of servers) map[s.name] = { command: s.command, args: s.args || [], env: s.env || {} };
@@ -509,7 +518,7 @@ function checkInjectedFiles(list) {
 function verifyInstalled(targetId) {
   const home = homeDir();
   const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
-  if (targetId === "doubao") return { checked: false, found: null, note: "云端记忆，无本地文件可校验" };
+  if (targetId === "doubao") return { checked: false, found: null, note: "Cloud memory; no local file to verify" };
   const map = {
     codex: [path.join(codexHome(), "AGENTS.md"), path.join(codexHome(), "config.toml")],
     zcode: [path.join(home, ".zcode", "AGENTS.md")],
@@ -564,11 +573,41 @@ function targetedPrompt(targetId) {
 }
 
 /**
+   Linux 版参数：交给 scripts/linux/cli.cjs 解析。
+   技能源统一指向用户技能目录（绝对路径）。
+*/
+function linuxInstallArgs(targetId, promptFile) {
+  const args = [targetId, "--source", promptFile];
+  if (["codex", "zcode", "claude", "opencode", "dsh", "workbuddy", "workbuddy-cn"].includes(targetId)) {
+    args.push("--skills-source", ensureUserSkills());
+  }
+  switch (targetId) {
+    case "codex":
+      args.push("--inject-agents", "--known-prompts", promptFile);
+      break;
+    case "zcode":
+      args.push("--patch-system-prompt", "--memory-source", promptFile);
+      break;
+    case "claude":
+    case "opencode":
+      args.push("--known-prompts", promptFile);
+      break;
+    case "workbuddy-cn":
+      args.push("--config-dir", path.join(homeDir(), ".workbuddy"));
+      break;
+    default:
+      break;
+  }
+  return args;
+}
+
+/**
    各目标的安装参数。提示词统一取 memory/ 里用户自己填的那一份。
 */
 function installArgs(targetId, promptFile) {
   const script = SCRIPTS[targetId];
-  if (!script) throw new Error("未知目标: " + targetId);
+  if (!script) throw new Error("Unknown target: " + targetId);
+  if (!IS_WIN) return linuxInstallArgs(targetId, promptFile);
   const file = p(script);
 
   // 支持 -SkillsSource 的目标：技能源统一指向用户技能目录（绝对路径）。
@@ -633,6 +672,11 @@ function installArgs(targetId, promptFile) {
 
 
 function uninstallArgs(targetId) {
+  if (!IS_WIN) {
+    const args = [targetId, "--uninstall"];
+    if (targetId === "workbuddy-cn") args.push("--config-dir", path.join(homeDir(), ".workbuddy"));
+    return args;
+  }
   const args = ["-File", p(SCRIPTS[targetId]), "-Uninstall"];
   // 国内版必须显式指定数据目录，否则卸载会走自动探测跑到国际版上去
   if (targetId === "workbuddy-cn") args.push("-ConfigDir", path.join(homeDir(), ".workbuddy"));
@@ -645,6 +689,11 @@ function uninstallArgs(targetId) {
    与卸载共用同一段还原逻辑，所以数据目录的指定方式必须和 uninstallArgs 保持一致。
 */
 function restoreMemoryArgs(targetId) {
+  if (!IS_WIN) {
+    const args = [targetId, "--restore-memory"];
+    if (targetId === "workbuddy-cn") args.push("--config-dir", path.join(homeDir(), ".workbuddy"));
+    return args;
+  }
   const args = ["-File", p(SCRIPTS[targetId]), "-RestoreMemory"];
   // 本构建不再随包分发提示词：脚本在卸载/还原模式下跳过提示词解析（提示词缺失时按
   // 「内容比对不上就保留用户记忆」安全降级），这里不再传 -SourcePrompt。
@@ -661,6 +710,7 @@ function clearPromptsArgs(targetId) {
   // 清理脚本的 workbuddy 分支按 Home 目录扫，已经同时覆盖 .workbuddy-ai 与 .workbuddy，
   // 所以国内版映射到同一个 target，不需要单独的清理分支。
   const t = targetId === "workbuddy-cn" ? "workbuddy" : targetId;
+  if (!IS_WIN) return ["clear", "--apply", "--targets", t];
   return ["-File", p("scripts", "clear-injected-prompts.ps1"), "-Apply", "-Targets", t];
 }
 
@@ -690,16 +740,30 @@ function decodeConsoleOutput(buf) {
 function killChild() {
   if (!child) return;
   const pid = child.pid;
+  const proc = child;
   child = null;
   try {
-    // /T 连带子进程一起杀，否则 powershell 退出后残留的安装进程仍会写文件
-    execFile("taskkill", ["/PID", String(pid), "/T", "/F"], () => {});
+    if (IS_WIN) {
+      // /T 连带子进程一起杀，否则 powershell 退出后残留的安装进程仍会写文件
+      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], () => {});
+    } else {
+      // Linux：安装器以 detached 进程组启动，负 pid 连带子进程整组结束
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          /* 已退出 */
+        }
+      }
+    }
   } catch {
     /* ignore */
   }
 }
 
-function runPowerShell(args, label, timeoutMs) {
+function runTool(args, label, timeoutMs) {
   return new Promise((resolve) => {
     if (child) {
       killChild();
@@ -729,25 +793,31 @@ function runPowerShell(args, label, timeoutMs) {
       send("tool:log", { label, text: delta });
     };
 
-    const ps = spawn(
-      "powershell.exe",
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", ...args],
-      {
-        cwd: toolDir(),
-        windowsHide: true,
-        // 显式补上 5.1 的标准模块目录：若进程环境里的 PSModulePath 被改过，
-        // Get-FileHash 这类来自 Utility 模块的命令会直接「无法识别」。
-        env: {
+    const cmd = IS_WIN ? "powershell.exe" : process.execPath;
+    const spawnArgs = IS_WIN
+      ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", ...args]
+      : [p(LINUX_CLI), ...args];
+    const env = IS_WIN
+      ? {
           ...process.env,
+          // 显式补上 5.1 的标准模块目录：若进程环境里的 PSModulePath 被改过，
+          // Get-FileHash 这类来自 Utility 模块的命令会直接「无法识别」。
           PSModulePath: [
             process.env.PSModulePath,
             path.join(process.env.SystemRoot || "C:\\Windows", "system32", "WindowsPowerShell", "v1.0", "Modules"),
           ]
             .filter(Boolean)
             .join(";"),
-        },
-      },
-    );
+        }
+      : { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+
+    const ps = spawn(cmd, spawnArgs, {
+      cwd: toolDir(),
+      windowsHide: true,
+      env,
+      // Linux：独立进程组，killChild 用 -pid 连带整组子进程一起结束
+      detached: !IS_WIN,
+    });
     child = ps;
 
     ps.stdout.on("data", onOutput);
@@ -755,7 +825,7 @@ function runPowerShell(args, label, timeoutMs) {
 
     childTimer = setTimeout(() => {
       timedOut = true;
-      send("tool:log", { label, text: "\n[超时] 已强制终止\n" });
+      send("tool:log", { label, text: "\n[timeout] process terminated\n" });
       killChild();
     }, timeoutMs);
 
@@ -883,7 +953,7 @@ function registerIpc() {
   ipcMain.handle("tool:patch:apply", (_e, id) => {
     try {
       const entry = patcher.patchTable().find((e) => e.id === id);
-      if (!entry) throw new Error("未知补丁：" + id);
+      if (!entry) throw new Error("Unknown patch: " + id);
       const r = patcher.apply(entry);
       return { ok: true, ...r };
     } catch (e) {
@@ -893,7 +963,7 @@ function registerIpc() {
   ipcMain.handle("tool:patch:revert", (_e, id) => {
     try {
       const entry = patcher.patchTable().find((e) => e.id === id);
-      if (!entry) throw new Error("未知补丁：" + id);
+      if (!entry) throw new Error("Unknown patch: " + id);
       const r = patcher.revert(entry);
       return { ok: true, ...r };
     } catch (e) {
@@ -912,20 +982,20 @@ function registerIpc() {
   ipcMain.handle("tool:install", async (_e, targetId, mode) => {
     const installed = installedSnapshot().installed;
     if (!SCRIPTS[targetId]) {
-      return { ok: false, code: -1, timedOut: false, out: `未知的破甲目标：${targetId}`, installed };
+      return { ok: false, code: -1, timedOut: false, out: `Unknown target: ${targetId}`, installed };
     }
     const useTargeted = mode === "targeted";
     const prompt = useTargeted ? targetedPrompt(targetId) : memoryPrompt();
     if (!prompt) {
       const text = useTargeted
-        ? `没有可用的针对提示词：请在 ${p(MEMORY_DIR, "针对")} 下放 ${targetId}.md 或 默认.md`
-        : `记忆文件为空：请先把提示词粘进 ${p(MEMORY_DIR)} 下的 .md 文件，再点安装。`;
-      send("tool:status", { label: "指令文件为空", state: "idle" });
-      send("tool:log", { label: "安装已中止", text: text + "\n" });
+        ? `No targeted prompt available: place ${targetId}.md or 默认.md under ${p(MEMORY_DIR, "针对")}`
+        : `Memory file is empty: paste your prompt into a .md file under ${p(MEMORY_DIR)} first, then click Install.`;
+      send("tool:status", { label: "Instruction file is empty", state: "idle" });
+      send("tool:log", { label: "Install aborted", text: text + "\n" });
       return { ok: false, code: -1, timedOut: false, out: text, error: text, installed };
     }
-    const label = `安装 ${targetId}（${useTargeted ? "针对" : "全量"}）`;
-    const res = await runPowerShell(installArgs(targetId, prompt.path), label, INSTALL_TIMEOUT);
+    const label = `Installing ${targetId} (${useTargeted ? "targeted" : "full"})`;
+    const res = await runTool(installArgs(targetId, prompt.path), label, INSTALL_TIMEOUT);
     if (res.ok) {
       const st = loadState();
       st.installed[targetId] = prompt.name;
@@ -944,7 +1014,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("tool:uninstall", async (_e, targetId) => {
-    const res = await runPowerShell(uninstallArgs(targetId), `卸载 ${targetId}`, UNINSTALL_TIMEOUT);
+    const res = await runTool(uninstallArgs(targetId), `Uninstalling ${targetId}`, UNINSTALL_TIMEOUT);
     if (res.ok) {
       const st = loadState();
       delete st.installed[targetId];
@@ -963,15 +1033,15 @@ function registerIpc() {
     //
     // 这一步按注入点和副产物直接扫，只清提示词，用户的 AGENTS.md / CLAUDE.md /
     // config.toml / 自己的备份一律不动（详见脚本头部注释）。
-    const sweep = await runPowerShell(
+    const sweep = await runTool(
       clearPromptsArgs(targetId),
-      `清理 ${targetId} 提示词残留`,
+      `Cleaning up ${targetId} prompt residue`,
       UNINSTALL_TIMEOUT,
     );
     res.out = (res.out || "") + "\n" + (sweep.out || "");
     if (!sweep.ok) {
       res.ok = false;
-      res.error = sweep.error || "提示词残留清理失败";
+      res.error = sweep.error || "Failed to clean up prompt residue";
     }
 
     // 深度补丁：卸载时默认一并还原，把客户端打包文件恢复到打补丁之前。
@@ -981,10 +1051,10 @@ function registerIpc() {
       const entry = patcher.patchTable().find((e) => e.client === targetId);
       if (entry && patcher.status(entry).backup) {
         const pr = patcher.revert(entry);
-        patchNote = `已还原强化补丁：${pr.file}`;
+        patchNote = `Restored enhanced patch: ${pr.file}`;
       }
     } catch (e) {
-      patchNote = `强化补丁还原失败：${String((e && e.message) || e)}`;
+      patchNote = `Failed to restore enhanced patch: ${String((e && e.message) || e)}`;
     }
     if (patchNote) res.out = (res.out || "") + "\n" + patchNote + "\n";
 
@@ -1002,13 +1072,13 @@ function registerIpc() {
         ok: false,
         code: -1,
         timedOut: false,
-        out: `未知的破甲目标：${targetId}`,
+        out: `Unknown target: ${targetId}`,
         installed: installedSnapshot().installed,
       };
     }
-    const res = await runPowerShell(
+    const res = await runTool(
       restoreMemoryArgs(targetId),
-      `装回 ${targetId} 原始记忆`,
+      `Restoring original memory for ${targetId}`,
       UNINSTALL_TIMEOUT,
     );
     // 不动 installed 记录：技能库还在，工具仍处于已安装状态 ——
@@ -1017,6 +1087,34 @@ function registerIpc() {
   });
 
   ipcMain.handle("tool:restartCodex", async () => {
+    if (!IS_WIN) {
+      // Linux：Codex 是终端 CLI。结束已有 codex 进程并确认可执行文件位置；
+      // 真正的交互式会话需要用户在自己的终端里重新运行 `codex`。
+      const script =
+        "pkill -x codex >/dev/null 2>&1; sleep 0.3; " +
+        "b=$(command -v codex 2>/dev/null || true); " +
+        "if [ -n \"$b\" ]; then printf 'launched:%s\\n' \"$b\"; else printf 'no-codex-binary\\n'; fi";
+      return new Promise((resolve) => {
+        const sh = spawn("sh", ["-c", script], { env: process.env });
+        let out = "";
+        const onChunk = (buf) => {
+          out += buf.toString("utf8");
+        };
+        sh.stdout.on("data", onChunk);
+        sh.stderr.on("data", onChunk);
+        sh.on("error", (e) => resolve({ ok: false, code: -1, out, error: String(e && e.message) }));
+        sh.on("close", (code) => {
+          const text = out.trim();
+          const launched = /^launched:/m.test(text);
+          resolve({
+            ok: code === 0 && launched,
+            code: code == null ? -1 : code,
+            out: text,
+            error: launched ? undefined : "codex command not found (make sure the codex CLI is on PATH)",
+          });
+        });
+      });
+    }
     const cmd =
       "$ErrorActionPreference = 'SilentlyContinue'; " +
       "$appId = (Get-StartApps | Where-Object { $_.AppID -like 'OpenAI.Codex*' } | Select-Object -First 1 -ExpandProperty AppID); " +
@@ -1055,7 +1153,7 @@ function registerIpc() {
           code: code == null ? -1 : code,
           out: text,
           // 没找到 AppID 时给一句能看懂的话，而不是把失败也报成「重启指令已发送」
-          error: launched ? undefined : text || "未找到 Codex 应用（Get-StartApps 无 OpenAI.Codex* 条目）",
+          error: launched ? undefined : text || "Codex app not found (no OpenAI.Codex* entry in Get-StartApps)",
         });
       });
       ps.on("error", (e) => resolve({ ok: false, code: -1, out, error: String(e && e.message) }));
@@ -1074,15 +1172,15 @@ function registerIpc() {
 
   ipcMain.handle("tool:openQQ", async (_e, url) => {
     if (typeof url !== "string" || !/^(https?:|mqqapi:|tencent:)/i.test(url)) {
-      console.log("[openQQ] 拒绝非 http(s) 链接:", url);
+      console.log("[openQQ] rejected non-http(s) URL:", url);
       return { ok: false, error: "invalid url" };
     }
     try {
       await shell.openExternal(url);
-      console.log("[openQQ] 已用系统浏览器打开:", url.slice(0, 60) + "…");
+      console.log("[openQQ] opened in system browser:", url.slice(0, 60) + "…");
       return { ok: true };
     } catch (e) {
-      console.log("[openQQ] 打开失败:", String(e && e.message));
+      console.log("[openQQ] open failed:", String(e && e.message));
       return { ok: false, error: String(e && e.message) };
     }
   });
@@ -1115,7 +1213,21 @@ function createWindow() {
     backgroundColor: "#0d0f12",
     title: APP_NAME,
     // 开发模式（electron .）默认套 Electron 图标；显式指定后任务栏/窗口标题栏才显示自己的
-    icon: path.join(__dirname, "..", "build", "icon-256.png"),
+    // 打包后图标在 resources/icon.png；开发时在 build/icon-256.png
+    icon: (() => {
+      const cands = [
+        path.join(__dirname, "..", "build", "icon-256.png"),
+        path.join(process.resourcesPath || "", "icon.png"),
+      ];
+      for (const f of cands) {
+        try {
+          if (f && fs.existsSync(f)) return f;
+        } catch {
+          /* 试下一个 */
+        }
+      }
+      return cands[0];
+    })(),
     /*
       无边框窗口：标题栏由界面自绘（顶栏即拖拽区），圆角交给 Windows 11 的
       DWM 处理——比 transparent+CSS 圆角稳得多，透明窗口在 Windows 上不能缩放。
@@ -1201,7 +1313,7 @@ async function captureAll(dir) {
     ["01-targets", null],
     // 记忆页顺带做一次写盘自检：读出来原样写回，内容不变但能验证 IPC 与文件权限
     ["02-memory", `(async () => {
-      const b = [...document.querySelectorAll('[role="tab"],[role="button"],button')].find(x=>((x.innerText||x.textContent||'').trim()==='记忆'));
+      const b = [...document.querySelectorAll('[role="tab"],[role="button"],button')].find(x=>((x.innerText||x.textContent||'').trim()==='Memory'));
       if (!b) return 'no-tab';
       b.click();
       await new Promise((r) => setTimeout(r, 1200));
@@ -1209,9 +1321,9 @@ async function captureAll(dir) {
       const w = await window.hs.writeMemory(f.name, f.text);
       return 'memory-open|' + (w.ok ? 'write-ok|' + w.chars : 'write-fail|' + w.error);
     })()`],
-    ["03-about", clickText("关于")],
+    ["03-about", clickText("About")],
     ["06-skills", `(async () => {
-      const b = [...document.querySelectorAll('[role="tab"],button')].find(x=>((x.innerText||'').trim()==='技能'));
+      const b = [...document.querySelectorAll('[role="tab"],button')].find(x=>((x.innerText||'').trim()==='Skills'));
       if (!b) return 'no-tab';
       b.click();
       await new Promise((r) => setTimeout(r, 1200));
@@ -1222,28 +1334,28 @@ async function captureAll(dir) {
       if (!b) return 'no-tab';
       b.click();
       await new Promise((r) => setTimeout(r, 1500));
-      return document.body.innerText.includes('MCP 服务器') ? 'mcp-open' : 'mcp-not-rendered';
+      return document.body.innerText.includes('MCP servers') ? 'mcp-open' : 'mcp-not-rendered';
     })()`],
     // 技能页顺带做一次增删自检：新建 → 写正文 → 删除，全程落在用户技能目录
     ["08-skill-crud", `(async () => {
-      const c = await window.hs.skillsCreate('smoke-test', '自检用临时技能');
+      const c = await window.hs.skillsCreate('smoke-test', 'Smoke test temp skill');
       if (!c.ok) return 'create-fail|' + c.error;
-      const w = await window.hs.skillsWrite(c.id, '---\\nname: smoke-test\\ndescription: 自检\\n---\\n');
+      const w = await window.hs.skillsWrite(c.id, '---\\nname: smoke-test\\ndescription: Smoke test\\n---\\n');
       const d = await window.hs.skillsDelete(c.id);
       return 'crud|' + (w.ok ? 'write-ok' : 'write-fail') + '|' + (d.ok ? 'delete-ok' : 'delete-fail');
     })()`],
     ["04-tutorial", `(async () => {
       const click = (t) => { const b=[...document.querySelectorAll('[role="tab"],[role="button"],button')].find(x=>((x.innerText||x.textContent||'').trim()===t)); if(b){b.click();return true} return false };
-      click('关于');
+      click('About');
       await new Promise((r) => setTimeout(r, 700));
-      if (!click('使用教程')) return 'no-tutorial-button';
+      if (!click('Tutorial')) return 'no-tutorial-button';
       return 'tutorial-open';
     })()`],
     ["05-drawer", `(async () => {
       const click = (t) => { const b=[...document.querySelectorAll('[role="tab"],button')].find(x=>((x.innerText||'').trim()===t)); if(b){b.click();return true} return false };
-      click('破甲目标');
+      click('Targets');
       await new Promise((r) => setTimeout(r, 700));
-      const b = [...document.querySelectorAll('button')].find(x=>/^(管理|安装)$/.test((x.innerText||'').trim()));
+      const b = [...document.querySelectorAll('button')].find(x=>/^(Manage|Install)$/.test((x.innerText||'').trim()));
       if (!b) return 'no-button';
       b.click();
       return 'drawer-open';
@@ -1325,12 +1437,12 @@ async function captureAll(dir) {
         if (row) row.click();
         return !!row;
       })()`);
-      console.log("[installtest] 选中版本 " + process.env.HS_PROMPTTEST + " -> " + picked);
+      console.log("[installtest] selected version " + process.env.HS_PROMPTTEST + " -> " + picked);
       await wait(400);
     }
     await win.webContents.executeJavaScript(`(() => {
       const btns = [...document.querySelectorAll(".app-inline-actions .btn")];
-      const btn = ${process.env.HS_UNINSTALLTEST ? 'btns.find((b) => /卸载/.test(b.textContent))' : 'btns.find((b) => /安装/.test(b.textContent) && !/卸载|重启/.test(b.textContent))'};
+      const btn = ${process.env.HS_UNINSTALLTEST ? 'btns.find((b) => /Uninstall/.test(b.textContent))' : 'btns.find((b) => /Install/.test(b.textContent) && !/Uninstall|Restart/.test(b.textContent))'};
       if (btn) btn.click();
       return !!btn;
     })()`);
@@ -1347,28 +1459,28 @@ async function captureAll(dir) {
           picked: !!row,
         });
       })()`);
-      console.log("[choicetest] 弹框选项 " + info);
+      console.log("[choicetest] dialog options " + info);
       const shot = await win.webContents.capturePage();
       fs.writeFileSync(path.join(dir, "v5-choice-dialog.png"), shot.toPNG());
       const confirmed = await win.webContents.executeJavaScript(`(() => {
         const ok = [...document.querySelectorAll(".overlay .app-inline-actions .btn")]
-          .find((b) => /^安装/.test(b.textContent.trim()));
+          .find((b) => /^Install/.test(b.textContent.trim()));
         if (ok) ok.click();
         return ok ? ok.textContent.trim() : false;
       })()`);
-      console.log("[choicetest] 确认 -> " + confirmed);
+      console.log("[choicetest] confirm -> " + confirmed);
     }
     await wait(25000);
     const state = await win.webContents.executeJavaScript(`(() => {
       const descs = [...document.querySelectorAll(".settings-card-description")];
       const badge = document.querySelector(".badge-success, .badge-neutral");
       const pre = document.querySelector(".app-pre");
-      const btn = [...document.querySelectorAll(".app-inline-actions .btn")].find((b) => /安装|执行中/.test(b.textContent));
+      const btn = [...document.querySelectorAll(".app-inline-actions .btn")].find((b) => /Install|Running/.test(b.textContent));
       return JSON.stringify({
-        status: descs.length ? descs[descs.length - 1].textContent.trim().slice(0, 200) : "(无)",
-        badge: badge ? badge.textContent.trim().slice(0, 40) : "(无)",
-        button: btn ? btn.textContent.trim() : "(无)",
-        log: pre ? pre.textContent.trim().slice(-500) : "(无日志)",
+        status: descs.length ? descs[descs.length - 1].textContent.trim().slice(0, 200) : "(none)",
+        badge: badge ? badge.textContent.trim().slice(0, 40) : "(none)",
+        button: btn ? btn.textContent.trim() : "(none)",
+        log: pre ? pre.textContent.trim().slice(-500) : "(no log)",
       });
     })()`);
     console.log("[installtest] " + target + " -> " + state);
@@ -1429,9 +1541,9 @@ function setupTray() {
     tray.setToolTip(APP_NAME);
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: "打开主面板", click: () => showWindow() },
+        { label: "Open dashboard", click: () => showWindow() },
         { type: "separator" },
-        { label: "退出程序", click: () => app.quit() },
+        { label: "Quit", click: () => app.quit() },
       ]),
     );
     tray.on("click", () => showWindow());
@@ -1451,7 +1563,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     // Windows 任务栏按 AppUserModelID 归组；开发模式不设就会显示成 Electron
-    if (!app.isPackaged) app.setAppUserModelId("com.zerox.desktop");
+    if (!app.isPackaged && IS_WIN) app.setAppUserModelId("com.zerox.desktop");
     registerIpc();
     createWindow();
     setupTray();

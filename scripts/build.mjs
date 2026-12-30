@@ -29,18 +29,18 @@ const DISPLAY_VERSION = JSON.parse(readFileSync(join(appDir, "package.json"), "u
 
 const VARIANTS = {
   free: {
-    appName: "ZERO-X破甲",
+    appName: "ZERO-X",
     appId: "com.zerox.desktop",
     output: "release",
     icon: "build/icon.png",
-    artifact: "ZERO-X破甲-安装版-${version}.${ext}",
+    artifact: "ZERO-X-Setup-${version}.${ext}",
   },
   pro: {
-    appName: "ZERO-X破甲 Pro",
+    appName: "ZERO-X Pro",
     appId: "com.zerox.desktop.pro",
     output: "release",
     icon: "build/icon-pro.png",
-    artifact: "ZERO-X破甲Pro-安装版-${version}.${ext}",
+    artifact: "ZERO-X-Pro-Setup-${version}.${ext}",
   },
 };
 
@@ -58,10 +58,12 @@ writeFileSync(
 );
 console.log(`[build] 变体 = ${variant}（${cfg.appName}）`);
 
+const IS_WIN = process.platform === "win32";
+
 // Windows 下走 cmd.exe，带空格的参数必须自己加引号，否则会被拆成多个参数
 // （项目文件夹名里可能带空格，比如「ZERO-X破甲 Pro」）
-const quote = (a) => (/\s/.test(a) ? `"${a}"` : a);
-// electron-builder 会从 GitHub 拉 NSIS 编译器；本机直连不通，默认走国内镜像。
+const quote = (a) => (IS_WIN && /\s/.test(a) ? `"${a}"` : a);
+// electron-builder 会从 GitHub 拉 NSIS 编译器 / AppImage 工具；本机直连不通时默认走国内镜像。
 const BINARIES_MIRROR =
   process.env.ELECTRON_BUILDER_BINARIES_MIRROR ||
   "https://npmmirror.com/mirrors/electron-builder-binaries/";
@@ -70,38 +72,69 @@ const run = (args) =>
   execFileSync("npx", args.map(quote), {
     cwd: appDir,
     stdio: "inherit",
-    shell: process.platform === "win32",
+    shell: IS_WIN,
     env: { ...process.env, ELECTRON_BUILDER_BINARIES_MIRROR: BINARIES_MIRROR },
   });
 
 // 2) 构建渲染层
 run(["vite", "build"]);
 
-// 3) 生成 .ico（rcedit 只认 ico；afterPack 钩子会用它写进 exe）
-//    优先用 PowerShell 版（不依赖 PySide6），失败再退回 Python 版。
-const png = join(appDir, cfg.icon);
-const ico = png.replace(/\.png$/, ".ico");
-try {
-  execFileSync(
-    "pwsh",
-    ["-NoProfile", "-File", join(appDir, "scripts", "make-ico.ps1"), "-Source", png, "-Out", ico],
-    { cwd: appDir, stdio: "inherit" },
-  );
-} catch (e) {
-  console.error("[build] PowerShell 生成 ico 失败，尝试 Python 版:", String(e && e.message));
+// 3) Windows 需要生成 .ico（rcedit 只认 ico；afterPack 钩子会用它写进 exe）
+//    Linux 的 AppImage / deb 直接用 PNG 图标，跳过这一步。
+if (IS_WIN) {
+  const png = join(appDir, cfg.icon);
+  const ico = png.replace(/\.png$/, ".ico");
   try {
-    execFileSync("python", [join(appDir, "scripts", "make-ico.py"), png, ico], {
-      cwd: appDir,
-      stdio: "inherit",
-    });
-  } catch (e2) {
-    console.error("[build] 生成 ico 失败，exe 图标将保持不变:", String(e2 && e2.message));
+    execFileSync(
+      "pwsh",
+      ["-NoProfile", "-File", join(appDir, "scripts", "make-ico.ps1"), "-Source", png, "-Out", ico],
+      { cwd: appDir, stdio: "inherit" },
+    );
+  } catch (e) {
+    console.error("[build] PowerShell 生成 ico 失败，尝试 Python 版:", String(e && e.message));
+    try {
+      execFileSync("python", [join(appDir, "scripts", "make-ico.py"), png, ico], {
+        cwd: appDir,
+        stdio: "inherit",
+      });
+    } catch (e2) {
+      console.error("[build] 生成 ico 失败，exe 图标将保持不变:", String(e2 && e2.message));
+    }
   }
 }
 
-// 3) 由 package.json 的 build 段派生本变体的完整配置
+// 4) 由 package.json 的 build 段派生本变体的完整配置
 const pkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
 const base = pkg.build || {};
+
+if (!IS_WIN) {
+  // Linux：AppImage + deb（目标由 package.json 的 build.linux 决定）
+  const buildCfg = {
+    ...base,
+    appId: cfg.appId,
+    productName: cfg.appName,
+    directories: { ...(base.directories || {}), output: cfg.output },
+    linux: {
+      ...(base.linux || {}),
+      icon: cfg.icon,
+      artifactName: `${cfg.appName.replace(/\s+/g, "-")}-\${version}-\${arch}.\${ext}`,
+    },
+  };
+  delete buildCfg.afterPack;
+  delete buildCfg.win;
+  delete buildCfg.nsis;
+  delete buildCfg.portable;
+  const cfgFile = join(appDir, `.electron-builder.${variant}.json`);
+  writeFileSync(cfgFile, JSON.stringify(buildCfg, null, 2) + "\n", "utf8");
+  try {
+    run(["electron-builder", "--linux", "--x64", "--publish", "never", "--config", cfgFile]);
+  } finally {
+    rmSync(cfgFile, { force: true });
+  }
+  console.log(`[build] 完成，产物目录 ${cfg.output}`);
+  process.exit(0);
+}
+
 const buildCfg = {
   ...base,
   appId: cfg.appId,
@@ -130,13 +163,13 @@ try {
   rmSync(cfgFile, { force: true });
 }
 
-// 4) 便携版 zip：把解压好的应用目录直接压成 zip。
+// 5) 便携版 zip：把解压好的应用目录直接压成 zip。
 // 为什么要这个：electron-builder 的 "portable" 目标每次启动都要把 ~110MB 自解压到临时
 // 目录（还要被杀软扫一遍），实测开窗要 2 分钟；而解压好的目录直接跑只要 2 秒。
 // zip 内不带顶层目录，用户解压到哪就能在哪双击运行。
 try {
   const pkgVer = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8")).version;
-  const zipName = `${cfg.appName}-便携版-${pkgVer}.zip`;
+  const zipName = `${cfg.appName}-Portable-${pkgVer}.zip`;
   const zipPath = join(appDir, cfg.output, zipName);
   rmSync(zipPath, { force: true });
   execFileSync(

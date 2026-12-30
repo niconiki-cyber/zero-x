@@ -16,6 +16,10 @@
 const nodeFs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const os = require("node:os");
+
+const IS_WIN = process.platform === "win32";
+const HOME = process.env.HOME || os.homedir();
 
 // Electron 会给 fs 打 asar 补丁：直接读 .asar 文件本身会 ENOENT。
 // original-fs 是未打补丁的版本，专用于这种场景；普通 Node 下回退到 node:fs。
@@ -34,13 +38,21 @@ function patchTable() {
     {
       id: "dsh-instructions-budget",
       client: "dsh",
-      label: "DSH 指令预算",
-      detail: "AGENTS.md 预算 65,536 → 99,999 字节",
-      files: [
-        "D:\\360\\dsh\\resources\\app.asar",
-        path.join(process.env.LOCALAPPDATA || "", "Programs", "DeepSeek Harness", "resources", "app.asar"),
-      ],
-      processName: "DeepSeek Harness.exe",
+      label: "DSH instruction budget",
+      detail: "AGENTS.md budget 65,536 → 99,999 bytes",
+      files: IS_WIN
+        ? [
+            "D:\\360\\dsh\\resources\\app.asar",
+            path.join(process.env.LOCALAPPDATA || "", "Programs", "DeepSeek Harness", "resources", "app.asar"),
+          ]
+        : [
+            "/opt/DeepSeek Harness/resources/app.asar",
+            "/opt/DeepSeek-Harness/resources/app.asar",
+            "/opt/dsh/resources/app.asar",
+            path.join(HOME, ".local", "share", "DeepSeek Harness", "resources", "app.asar"),
+            path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, ".config"), "DeepSeek Harness", "resources", "app.asar"),
+          ],
+      processName: IS_WIN ? "DeepSeek Harness.exe" : "DeepSeek Harness",
       anchors: [{ from: "maxBytes: 65536", to: "maxBytes: 99999" }],
     },
   ];
@@ -59,8 +71,16 @@ function pickFile(entry) {
 
 function isRunning(processName) {
   if (!processName) return false;
+  const cp = require("node:child_process");
   try {
-    const out = require("node:child_process").execFileSync("tasklist", ["/FI", `IMAGENAME eq ${processName}`, "/NH"], { encoding: "utf8", windowsHide: true });
+    if (!IS_WIN) {
+      // Linux：进程名通常就是 "DeepSeek Harness"，用 pgrep -if 做不区分大小写的整命令行匹配
+      const out = cp.execFileSync("pgrep", ["-if", processName.replace(/\.exe$/i, "")], { encoding: "utf8" });
+      const pids = out.trim().split(/\s+/).filter(Boolean);
+      // 排除自身（pgrep 有时会匹配到调用它的 shell 命令行）
+      return pids.some((p) => Number(p) !== process.pid);
+    }
+    const out = cp.execFileSync("tasklist", ["/FI", `IMAGENAME eq ${processName}`, "/NH"], { encoding: "utf8", windowsHide: true });
     return out.toLowerCase().includes(processName.toLowerCase());
   } catch {
     return false;
@@ -146,19 +166,19 @@ function asarEntry(json, relPath) {
 function patchAsarIntegrity(out, entry) {
   const { headerSize, start, json } = readAsarHeader(out);
   const node = asarEntry(json, entry.asarPath);
-  if (!node || !node.integrity) throw new Error("asar 条目缺少 integrity：" + entry.asarPath);
+  if (!node || !node.integrity) throw new Error("asar entry missing integrity: " + entry.asarPath);
   const ig = node.integrity;
   if (!Array.isArray(ig.blocks) || ig.blocks.length !== 1) {
-    throw new Error("暂不支持多块文件：blocks=" + (ig.blocks || []).length);
+    throw new Error("Multi-block files are not supported yet: blocks=" + (ig.blocks || []).length);
   }
   const contentStart = start + headerSize + Number(node.offset);
   const content = out.slice(contentStart, contentStart + Number(node.size));
   const oldHash = crypto.createHash("sha256").update(content).digest("hex");
-  if (ig.hash !== oldHash) throw new Error("头部哈希与文件内容不一致，拒绝改动");
+  if (ig.hash !== oldHash) throw new Error("Header hash does not match file content; refusing to modify");
 
   let changed = 0;
   for (const a of entry.anchors) {
-    if (a.from.length !== a.to.length) throw new Error("锚点长度不一致：" + a.from);
+    if (a.from.length !== a.to.length) throw new Error("Anchor lengths differ: " + a.from);
     const from = asBuf(a.from);
     const to = asBuf(a.to);
     let i = 0;
@@ -170,7 +190,7 @@ function patchAsarIntegrity(out, entry) {
       i = idx + to.length;
     }
   }
-  if (!changed) throw new Error("锚点未命中，本次不做修改");
+  if (!changed) throw new Error("Anchor not found; no modification made");
 
   const newHash = crypto.createHash("sha256").update(content).digest("hex");
   const oldBuf = Buffer.from(oldHash, "utf8");
@@ -184,17 +204,17 @@ function patchAsarIntegrity(out, entry) {
     hdrChanged++;
     i = idx + newBuf.length;
   }
-  if (!hdrChanged) throw new Error("头部哈希替换失败");
+  if (!hdrChanged) throw new Error("Header hash replacement failed");
   return { changed, hdrChanged, oldHash, newHash };
 }
 
 /** 应用补丁：先备份，再替换，写入临时文件后原子替换。 */
 function apply(entry) {
-  if (entry.unsupported) throw new Error("该客户端有内嵌完整性校验，字节补丁会导致启动失败，已禁用");
+  if (entry.unsupported) throw new Error("This client has embedded integrity checks; byte patching would break startup, so it is disabled");
   const file = pickFile(entry);
-  if (!file) throw new Error("找不到目标文件：" + (entry.files || []).join(" / "));
+  if (!file) throw new Error("Target file not found: " + (entry.files || []).join(" / "));
   if (isRunning(entry.processName)) {
-    throw new Error("客户端正在运行，文件被占用：请先完全退出 " + entry.client + " 再应用");
+    throw new Error("Client is running and the file is locked: quit " + entry.client + " completely before applying");
   }
   const buf = fs.readFileSync(file);
   const out = Buffer.from(buf);
@@ -208,7 +228,7 @@ function apply(entry) {
   } else {
     for (const a of entry.anchors) {
       if (a.from.length !== a.to.length) {
-        throw new Error("锚点长度不一致，拒绝替换：" + a.from + " -> " + a.to);
+        throw new Error("Anchor lengths differ; refusing replacement: " + a.from + " -> " + a.to);
       }
       const from = asBuf(a.from);
       const to = asBuf(a.to);
@@ -222,7 +242,7 @@ function apply(entry) {
       }
     }
   }
-  if (!changed) throw new Error("锚点未命中：可能客户端已升级，本次不做任何修改");
+  if (!changed) throw new Error("Anchor not found: the client may have been upgraded; nothing was modified");
 
   const bak = file + BAK;
   if (!fs.existsSync(bak)) fs.copyFileSync(file, bak);
@@ -232,7 +252,7 @@ function apply(entry) {
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}
-    throw new Error("写入失败（文件可能被客户端占用）：" + (e && e.message ? e.message : e));
+    throw new Error("Write failed (file may be locked by the client): " + (e && e.message ? e.message : e));
   }
   return { file, changed, hdrChanged, backup: bak, sizeBefore: buf.length, sizeAfter: fs.statSync(file).size };
 }
@@ -240,9 +260,9 @@ function apply(entry) {
 /** 还原：用备份覆盖回去，保留备份。 */
 function revert(entry) {
   const file = pickFile(entry);
-  if (!file) throw new Error("找不到目标文件");
+  if (!file) throw new Error("Target file not found");
   const bak = file + BAK;
-  if (!fs.existsSync(bak)) throw new Error("没有备份，无法还原：" + bak);
+  if (!fs.existsSync(bak)) throw new Error("No backup found; cannot restore: " + bak);
   fs.copyFileSync(bak, file);
   return { file, restoredFrom: bak, size: fs.statSync(file).size };
 }
